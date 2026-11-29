@@ -11,4 +11,4 @@ EXPOSE 6653
 RUN useradd ryu
 USER ryu
 
-CMD ["ryu-manager", "app.py"]
+CMD ["ryu-manager", "--ofp-tcp-listen-port", "6653", "app.py"]

@@ -1,0 +1,57 @@
+vip: "10.0.0.100"
+vip_mac: "02:a0:00:00:00:64"
+server_port: 8080
+metrics_dir: "runtime/metrics"
+
+controller:
+  address: "127.0.0.1"
+  port: 6653
+
+addressing:
+  client_subnet_prefix: "10.0.0."
+  client_ip_start: 1
+
+  server_subnet_prefix: "10.0.1."
+  server_ip_start: 1
+  prefix_len: 24
+
+network:
+  client_count: 2
+  server_count: 4
+  servers_per_access_switch: 2
+  client_image: "sdn-client:1.0"
+  server_image: "sdn-server:1.0"
+
+# Docker CPU / memory limits defaultts
+defaults:
+  cpu_period: 100000
+  cpu_quota: 100000
+  mem_limit: "512m"
+
+# Optional per-server overrides (index 0 = h_server1 and so on)
+servers: []
+# Example:
+#servers:
+#  - {cpu_period: 100000, cpu_quota: 200000, mem_limit: "1g"} 
+#  - {cpu_period: 100000, cpu_quota: 25000, mem_limit: "128m"}
+#  - {cpu_period: 100000, cpu_quota: 25000, mem_limit: "128m"}
+#  - {cpu_period: 100000, cpu_quota: 25000, mem_limit: "128m"}
+
+# Request profiles lambda_j - same units as /work?cpu_ms=&mem_mb=
+# VIP destination port selects the profile on Packet_In; DNAT always to server_port
+profiles:
+  # heavy request (low demadn)
+  ld:
+    cpu_ms: 80
+    mem_mb: 32
+    vip_port: 8080
+  # light request
+  sd:
+    cpu_ms: 20
+    mem_mb: 8
+    vip_port: 8081
+
+era:
+  delta: 0.842
+  xi: 0.5
+  default_profile: "ld"

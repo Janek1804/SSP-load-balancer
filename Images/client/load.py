@@ -120,6 +120,25 @@ async def benchmark(args):
     return 0 if len(rows) > 0 and failures == 0 else 1
 
 
+# Built-in profiles: TODO: we might want to remove this later
+PROFILES = {
+    'ld': {'cpu_ms': 80, 'mem_mb': 32},
+    'sd': {'cpu_ms': 20, 'mem_mb': 8},
+}
+
+
+def _apply_work_params(url: str, cpu_ms: int | None, mem_mb: int | None) -> str:
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+    parts = urlsplit(url)
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    if cpu_ms is not None:
+        query['cpu_ms'] = str(cpu_ms)
+    if mem_mb is not None:
+        query['mem_mb'] = str(mem_mb)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+
+
 def main():
     parser = argparse.ArgumentParser(description='Generator HTTP/HTTPS do badań SDN')
     parser.add_argument('--url', required=True, help='URL /work serwera lub VIP load balancera')
@@ -132,11 +151,27 @@ def main():
     parser.add_argument('--insecure', action='store_true', help='tylko testy: nie weryfikuj certyfikatu HTTPS')
     parser.add_argument('--output', default='/results/requests.csv', help='CSV z wynikami; puste wyłącza')
     parser.add_argument('--summary', default='', help='opcjonalna ścieżka do podsumowania JSON')
+    parser.add_argument('--profile', choices=sorted(PROFILES), default=None,
+                        help='ERA workload profile (sets cpu_ms/mem_mb query params)')
+    parser.add_argument('--cpu-ms', type=int, default=None, help='override /work cpu_ms')
+    parser.add_argument('--mem-mb', type=int, default=None, help='override /work mem_mb')
     args = parser.parse_args()
     if args.concurrency < 1 or args.duration <= 0 or args.rps < 0 or args.timeout <= 0 or not 0 <= args.body_kb <= 16384:
         parser.error('concurrency >= 1, duration > 0, rps >= 0, timeout > 0, body-kb 0..16384')
     if not args.url.startswith(('http://', 'https://')):
         parser.error('--url musi zaczynać się od http:// lub https://')
+
+    cpu_ms = args.cpu_ms
+    mem_mb = args.mem_mb
+    if args.profile:
+        preset = PROFILES[args.profile]
+        if cpu_ms is None:
+            cpu_ms = preset['cpu_ms']
+        if mem_mb is None:
+            mem_mb = preset['mem_mb']
+    if cpu_ms is not None or mem_mb is not None:
+        args.url = _apply_work_params(args.url, cpu_ms, mem_mb)
+
     raise SystemExit(asyncio.run(benchmark(args)))
 
 

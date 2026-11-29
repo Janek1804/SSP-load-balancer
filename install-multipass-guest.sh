@@ -68,6 +68,7 @@ python3 -m venv "$VENV_DIR"
 # shellcheck disable=SC1091
 source "$VENV_DIR/bin/activate"
 pip install --upgrade pip
+pip install pyyaml
 pip install "$CONTAINERNET_DIR"
 
 cat > "$SCRIPT_DIR/activate-ssp.sh" <<EOF

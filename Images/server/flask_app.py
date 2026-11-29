@@ -1,21 +1,51 @@
 
-import os
-import time
 import hashlib
-import json
 import os
-from pathlib import Path
-import socket
 import tempfile
 import time
-import traceback
-from urllib.parse import parse_qs
+from pathlib import Path
 
 from flask import Flask, jsonify, request
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
 SERVER_ID = os.getenv("SERVER_ID", "unknown")
+DATA_DIR = os.getenv("DATA_DIR", "/data")
+
+# Rolling averages exposed on /stats for ERA (d_i, t_i).
+_EMA_ALPHA = 0.3
+_processing_ema_ms = 0.0 # TODO: not sure how to calculate delay (d_i) so for now the same as t_i
+_resp_ema_ms = 0.0
+_work_samples = 0
+
+
+def _update_timing_ema(processing_ms: float) -> None:
+    global _processing_ema_ms, _resp_ema_ms, _work_samples
+    _work_samples += 1
+    if _work_samples == 1:
+        _processing_ema_ms = processing_ms
+        _resp_ema_ms = processing_ms
+    else:
+        a = _EMA_ALPHA
+        _processing_ema_ms = a * processing_ms + (1 - a) * _processing_ema_ms
+        _resp_ema_ms = a * processing_ms + (1 - a) * _resp_ema_ms
+
+
+def _text(path):
+    try:
+        return Path(path).read_text().strip()
+    except (OSError, ValueError):
+        return None
+
+
+def _as_int(value):
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
 
 def _cgroup_stats():
     # cgroups v2; fallback do v1.
@@ -100,7 +130,10 @@ def health():
 def stats():
     return jsonify({
         "server_id": SERVER_ID,
-        "cgroup": _cgroup_stats()
+        "cgroup": _cgroup_stats(),
+        "delay_ms": round(_processing_ema_ms, 3),
+        "resp_time_ms": round(_resp_ema_ms, 3),
+        "work_samples": _work_samples,
     })
 
 
@@ -151,6 +184,7 @@ def work():
         processing_ms = (
             time.perf_counter() - started
         ) * 1000
+        _update_timing_ema(processing_ms)
 
         result = {
             "server_id": SERVER_ID,

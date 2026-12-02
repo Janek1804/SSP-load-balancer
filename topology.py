@@ -1,7 +1,4 @@
-import json
 import math
-import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -9,14 +6,15 @@ from typing import Any, Optional
 from mininet.clean import cleanup
 from mininet.cli import CLI
 from mininet.net import Containernet
-from mininet.node import RemoteController
+from mininet.node import OVSBridge, RemoteController
 from mininet.link import TCIntf
 from mininet.log import setLogLevel, info, warn
 from mininet.util import custom
 
 from config import (
+    control_host_ip,
     load_topology_config,
-    metrics_dir_from_config,
+    server_mac,
     server_settings,
 )
 
@@ -27,6 +25,13 @@ VIP_MAC = "02:a0:00:00:00:64"
 
 def _host_ip(prefix: str, host_id: int, prefix_len: int) -> str:
     return f"{prefix}{host_id}/{prefix_len}"
+
+
+def _subnet_cidr(prefix: str, prefix_len: int) -> str:
+    parts = prefix.rstrip(".").split(".")
+    while len(parts) < 4:
+        parts.append("0")
+    return f"{'.'.join(parts[:4])}/{prefix_len}"
 
 
 def setup_network(
@@ -60,8 +65,10 @@ def setup_network(
 
     client_prefix = addr.get("client_subnet_prefix", "10.0.0.")
     server_prefix = addr.get("server_subnet_prefix", "10.0.1.")
+    control_prefix = addr.get("control_subnet_prefix", "10.0.10.")
     client_ip_start = int(addr.get("client_ip_start", 1))
     server_ip_start = int(addr.get("server_ip_start", 1))
+    control_ip_start = int(addr.get("control_ip_start", 1))
     prefix_len = int(addr.get("prefix_len", 24))
     vip = lab["vip"]
 
@@ -116,6 +123,9 @@ def setup_network(
             1,
         )
 
+    info("*** Adding control-plane switch\n")
+    s_control = net.addSwitch("s_control", cls=OVSBridge, dpid="00000000000000c0")
+
     info(f"*** Adding clients (VIP for LB targets: {vip})\n")
     clients = []
     for offset, host_id in enumerate(range(1, client_count + 1)):
@@ -133,7 +143,7 @@ def setup_network(
             1,
         )
 
-    info("*** Adding servers (CPU/mem limits from lab config)\n")
+    info("*** Adding servers (data + control plane)\n")
     servers = []
     for offset, server_id in enumerate(range(1, server_count + 1)):
         settings = server_settings(lab, offset)
@@ -141,10 +151,13 @@ def setup_network(
         cpu_quota = int(settings["cpu_quota"])
         mem_limit = str(settings["mem_limit"])
         ip = _host_ip(server_prefix, server_ip_start + offset, prefix_len)
+        mac = server_mac(lab, offset)
+        ctrl_ip = f"{control_prefix}{control_ip_start + offset}"
 
         server = net.addDocker(
             f"h_server{server_id}",
             ip=ip,
+            mac=mac,
             dimage=server_image,
             cpu_period=cpu_period,
             cpu_quota=cpu_quota,
@@ -161,11 +174,30 @@ def setup_network(
             (server_id - 1) // len(access_switches) + 2,
             1,
         )
+        # Second etwork interface on control plane
+        ctrl_link = net.addLink(server, s_control)
+        server.setIP(f"{ctrl_ip}/{prefix_len}", intf=ctrl_link.intf1)
 
     net.lab = lab
     net.clients = clients
     net.servers = servers
+    net.s_control = s_control
     return net
+
+
+def configure_control_host(net, lab: dict[str, Any]) -> None:
+    """Assign control_host_ip on s_control so Ryu can reach server eth1"""
+    addr = lab.get("addressing") or {}
+    prefix_len = int(addr.get("prefix_len", 24))
+    host_ip = control_host_ip(lab)
+    s_control = getattr(net, "s_control", None)
+    if s_control is None:
+        warn("*** s_control missing; skipping control-plane host IP\n")
+        return
+    info(f"*** Control-plane host IP {host_ip}/{prefix_len} on s_control\n")
+    s_control.cmd(f"ip addr flush dev s_control || true")
+    s_control.cmd(f"ip addr add {host_ip}/{prefix_len} dev s_control")
+    s_control.cmd("ip link set s_control up")
 
 
 def start_server_apps(net, port: int = 8080, settle_s: float = 0.5, health_timeout_s: float = 15.0) -> None:
@@ -215,31 +247,8 @@ def configure_cross_subnet_routes(net, lab: dict[str, Any]) -> None:
             server.cmd(f"ip route replace {client_net} dev {intf.name}")
 
 
-def export_server_macs(net, path: Optional[Path] = None) -> Path:
-    """Write Containernet server IP->MAC so Ryu can DNAT before Packet_In learning"""
-    out = path or (ROOT / "runtime" / "server_macs.json")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    payload: dict[str, Any] = {"servers": {}}
-    for server in getattr(net, "servers", []) or []:
-        ip = server.IP()
-        try:
-            mac = server.MAC()
-        except Exception:
-            mac = None
-        if not ip or not mac:
-            warn(f"*** Could not export MAC for {getattr(server, 'name', server)}\n")
-            continue
-        payload["servers"][ip] = {"name": server.name, "mac": str(mac).lower()}
-    out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    info(f"*** Wrote server MACs ({len(payload['servers'])}) -> {out}\n")
-    return out
-
-
 def warm_l2_learning(net, rounds: int = 2) -> None:
-    """Ping every server from each client so switches learn MAC->port before VIP.
-
-    Complements export_server_macs (IP->MAC). Reduces FLOOD on the VIP first hop.
-    """
+    """Ping every server from each client so switches learn MAC->port before VIP."""
     clients = getattr(net, "clients", []) or []
     servers = getattr(net, "servers", []) or []
     if not clients or not servers:
@@ -259,61 +268,6 @@ def warm_l2_learning(net, rounds: int = 2) -> None:
     time.sleep(0.5)
 
 
-def _subnet_cidr(prefix: str, prefix_len: int) -> str:
-    # "10.0.1." -> "10.0.1.0/24"
-    parts = prefix.rstrip(".").split(".")
-    while len(parts) < 4:
-        parts.append("0")
-    return f"{'.'.join(parts[:4])}/{prefix_len}"
-
-
-def start_metrics_poller(
-    lab: dict[str, Any],
-    topology_config: Path,
-    interval_s: float = 2.0,
-) -> tuple[subprocess.Popen, Any]:
-    """Background poller writing runtime/metrics/*.json for Ryu"""
-    metrics_dir = metrics_dir_from_config(lab, ROOT)
-    metrics_dir.mkdir(parents=True, exist_ok=True)
-    log_path = ROOT / "runtime" / "metrics-poller.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_f = open(log_path, "w", encoding="utf-8")  # noqa: SIM115 - closed in stop_
-    cmd = [
-        sys.executable,
-        str(ROOT / "scripts" / "poll_server_metrics.py"),
-        "--topology-config",
-        str(topology_config),
-        "--interval",
-        str(interval_s),
-        "--port",
-        str(int(lab.get("server_port", 8080))),
-    ]
-    proc = subprocess.Popen(
-        cmd,
-        stdout=log_f,
-        stderr=subprocess.STDOUT,
-        cwd=str(ROOT),
-    )
-    info(f"*** Metrics poller started pid={proc.pid} (log {log_path})\n")
-    return proc, log_f
-
-
-def stop_metrics_poller(proc: Optional[subprocess.Popen], log_f: Any) -> None:
-    if proc is not None and proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=2)
-        info(f"*** Metrics poller stopped (pid={proc.pid})\n")
-    if log_f is not None:
-        try:
-            log_f.close()
-        except OSError:
-            pass
-
-
 if __name__ == "__main__":
     import argparse
 
@@ -322,7 +276,7 @@ if __name__ == "__main__":
         "--topology-config",
         type=str,
         default=str(ROOT / "config" / "topology.yaml"),
-        help="Path to static topology intent YAML/JSON",
+        help="Path to static topology intent YAML",
     )
 
     client_group = parser.add_argument_group("Client config options")
@@ -390,7 +344,6 @@ if __name__ == "__main__":
     )
 
     lab.setdefault("vip_mac", VIP_MAC)
-    topology_config = Path(args.topology_config)
 
     info("*** Starting network\n")
     net.start()
@@ -398,18 +351,13 @@ if __name__ == "__main__":
     server_port = int(lab.get("server_port", 8080))
     start_server_apps(net, port=server_port)
     configure_cross_subnet_routes(net, lab)
-    export_server_macs(net)
+    configure_control_host(net, lab)
     warm_l2_learning(net)
-    # Re-export after links are live (MAC is stable; keeps file fresh for late Ryu start)
-    export_server_macs(net)
-
-    poller_proc, poller_log = start_metrics_poller(lab, topology_config)
 
     try:
         info("*** Running CLI\n")
         CLI(net)
     finally:
-        stop_metrics_poller(poller_proc, poller_log)
         info("*** Stopping network\n")
         net.stop()
         info("*** Cleaning up\n")

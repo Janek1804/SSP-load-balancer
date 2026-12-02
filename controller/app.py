@@ -3,6 +3,9 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from ryu.base import app_manager
@@ -30,10 +33,19 @@ from era import (
 )
 
 try:
-    from config import load_topology_config, server_settings
+    from config import (
+        load_topology_config,
+        server_control_ip,
+        server_data_ip,
+        server_mac,
+        server_settings,
+    )
 except ImportError:  # pragma: no cover - ryu cwd edge cases
     load_topology_config = None
     server_settings = None
+    server_mac = None
+    server_data_ip = None
+    server_control_ip = None
 
 VIP_MAC_DEFAULT = "02:a0:00:00:00:64"
 FLOW_IDLE_TIMEOUT = 30
@@ -41,23 +53,12 @@ FLOW_HARD_TIMEOUT = 0
 # Keep 5-tuple -> backend sticky a bit longer than idle FlowMod so Packet_In
 # retries (e.g. while out_port was FLOOD) cannot re-pick a different server.
 AFFINITY_TTL_S = float(FLOW_IDLE_TIMEOUT) + 5.0
-
-_DEFAULT_METRICS_CANDIDATES = [
-    Path(os.environ["SSP_METRICS_DIR"]) if os.environ.get("SSP_METRICS_DIR") else None,
-    Path("/home/ubuntu/SSP-load-balancer/runtime/metrics"),
-    _REPO_ROOT / "runtime" / "metrics",
-]
+METRICS_HTTP_TIMEOUT_S = 2.0
 
 _DEFAULT_TOPOLOGY_CANDIDATES = [
     Path(os.environ["SSP_TOPOLOGY"]) if os.environ.get("SSP_TOPOLOGY") else None,
     Path("/home/ubuntu/SSP-load-balancer/config/topology.yaml"),
     _REPO_ROOT / "config" / "topology.yaml",
-]
-
-_DEFAULT_SERVER_MACS_CANDIDATES = [
-    Path(os.environ["SSP_SERVER_MACS"]) if os.environ.get("SSP_SERVER_MACS") else None,
-    Path("/home/ubuntu/SSP-load-balancer/runtime/server_macs.json"),
-    _REPO_ROOT / "runtime" / "server_macs.json",
 ]
 
 
@@ -68,13 +69,44 @@ def _first_existing_file(candidates):
     return None
 
 
-def _first_metrics_dir(candidates):
-    for path in candidates:
-        if path is None:
-            continue
-        if path.is_dir() or path.parent.is_dir():
-            return path
-    return _REPO_ROOT / "runtime" / "metrics"
+def _derive_usage(
+    raw: dict,
+    server: dict,
+    prev: dict | None,
+    now: float,
+) -> dict:
+    cgroup = raw.get("cgroup") or {}
+    cpu_usage_usec = cgroup.get("cpu_usage_usec")
+    mem_bytes = cgroup.get("memory_current_bytes")
+    quota_cores = cgroup.get("cpu_quota_cores")
+    if quota_cores is None:
+        quota_cores = server.get("cpu_quota_cores")
+    mem_cap = float(server.get("mem_cap") or 0)
+
+    mem_used = None
+    if mem_bytes is not None:
+        mem_used = round(mem_bytes / (1024 * 1024), 3)
+
+    cpu_util = None
+    if (
+        prev
+        and cpu_usage_usec is not None
+        and prev.get("cpu_usage_usec") is not None
+        and prev.get("ts") is not None
+    ):
+        dt = max(now - float(prev["ts"]), 1e-6)
+        d_usec = max(0, int(cpu_usage_usec) - int(prev["cpu_usage_usec"]))
+        cores = float(quota_cores) if quota_cores else 1.0
+        cpu_util = (d_usec / (dt * 1_000_000.0)) / max(cores, 1e-9)
+        cpu_util = max(0.0, round(cpu_util, 4))
+
+    return {
+        "cpu_usage_usec": cpu_usage_usec,
+        "cpu_util": cpu_util,
+        "mem_used": mem_used,
+        "mem_cap": mem_cap or None,
+        "cpu_quota_cores": quota_cores,
+    }
 
 
 class LoadBalancer(app_manager.RyuApp):
@@ -82,8 +114,7 @@ class LoadBalancer(app_manager.RyuApp):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.metrics_dir = _first_metrics_dir(_DEFAULT_METRICS_CANDIDATES)
-        self.metrics_poll_interval = float(os.environ.get("SSP_METRICS_INTERVAL", "2.0"))
+        self.metrics_poll_interval = float(os.environ.get("SSP_METRICS_INTERVAL", "0.5"))
 
         self.vip = None
         self.vip_mac = VIP_MAC_DEFAULT
@@ -97,19 +128,21 @@ class LoadBalancer(app_manager.RyuApp):
         self.datapaths = {}
         # (dpid, ipv4_src, ipv4_dst_vip, ip_proto, l4_src, l4_dst) -> server_ip
         self._vip_affinity = {}
+        # data_ip -> {ts, cpu_usage_usec} for cpu_util deltas
+        self._metrics_prev = {}
 
         self._load_config()
-        self._refresh_seeded_macs()
 
         self.logger.info(
-            "ERA ready vip=%s mac=%s server_port=%d profiles=%s delta=%.3f xi=%.2f metrics=%s",
+            "ERA ready vip=%s mac=%s server_port=%d profiles=%s delta=%.3f xi=%.2f "
+            "metrics=control-plane-http interval=%.1fs",
             self.vip,
             self.vip_mac,
             self.server_port,
             list(self.profiles),
             self.era_delta,
             self.era_xi,
-            self.metrics_dir,
+            self.metrics_poll_interval,
         )
         self.metrics_thread = hub.spawn(self._metrics_loop)
 
@@ -133,18 +166,20 @@ class LoadBalancer(app_manager.RyuApp):
         self.era_xi = float(era_cfg.get("xi", self.era_xi))
         self.default_profile = str(era_cfg.get("default_profile", self.default_profile))
 
-        if server_settings is not None:
-            addr = cfg.get("addressing") or {}
+        if server_settings is not None and server_data_ip is not None:
             net = cfg.get("network") or {}
-            prefix = addr.get("server_subnet_prefix", "10.0.1.")
-            start = int(addr.get("server_ip_start", 1))
             count = int(net.get("server_count", 4))
             for i in range(count):
                 settings = server_settings(cfg, i)
-                ip = f"{prefix}{start + i}"
+                ip = server_data_ip(cfg, i)
+                mac = server_mac(cfg, i) if server_mac is not None else None
+                ctrl_ip = (
+                    server_control_ip(cfg, i) if server_control_ip is not None else None
+                )
                 self.servers[ip] = {
                     "name": f"h_server{i + 1}",
-                    "mac": None,
+                    "mac": mac,
+                    "control_ip": ctrl_ip,
                     "mem_cap": float(settings["mem_cap"]),
                     "cpu_quota_cores": float(settings["cpu_quota_cores"]),
                     "mem_used": 0.0,
@@ -156,6 +191,14 @@ class LoadBalancer(app_manager.RyuApp):
                     "reserved_cpu_ms": 0.0,
                     "reserved_mem_mb": 0.0,
                 }
+                if mac:
+                    self.logger.info(
+                        "Configured %s -> %s (%s) control=%s",
+                        ip,
+                        mac,
+                        f"h_server{i + 1}",
+                        ctrl_ip,
+                    )
         self.logger.info(
             "Loaded static config from %s (servers=%d)",
             path,
@@ -163,7 +206,7 @@ class LoadBalancer(app_manager.RyuApp):
         )
 
     def _learn_host_mac(self, ip: str | None, mac: str | None) -> None:
-        """Bind data-plane MAC to a known server IP"""
+        """Update data-plane MAC if Packet_In disagrees with config"""
         if not ip or not mac or ip not in self.servers:
             return
         row = self.servers[ip]
@@ -174,71 +217,63 @@ class LoadBalancer(app_manager.RyuApp):
     def _metrics_loop(self):
         while True:
             try:
-                self._refresh_seeded_macs()
                 self._refresh_metrics()
             except Exception:
                 self.logger.exception("metrics refresh failed")
             hub.sleep(self.metrics_poll_interval)
 
-    def _refresh_seeded_macs(self) -> None:
-        """Load IP->MAC written by topology.export_server_macs (before Packet_In)"""
-        path = _first_existing_file(_DEFAULT_SERVER_MACS_CANDIDATES)
-        if path is None:
-            return
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return
-        servers = data.get("servers") or {}
-        if not isinstance(servers, dict):
-            return
-        for ip, info in servers.items():
-            if isinstance(info, str):
-                mac = info
-            elif isinstance(info, dict):
-                mac = info.get("mac")
-            else:
-                continue
-            self._learn_host_mac(str(ip), str(mac).lower() if mac else None)
+    def _http_get_json(self, url: str) -> dict:
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=METRICS_HTTP_TIMEOUT_S) as resp:
+            body = resp.read().decode("utf-8")
+        return json.loads(body)
 
     def _refresh_metrics(self):
-        latest = self.metrics_dir / "latest.json"
-        by_name = {}
-        try:
-            if latest.is_file():
-                snap = json.loads(latest.read_text(encoding="utf-8"))
-                by_name = snap.get("servers") or {}
-        except (OSError, json.JSONDecodeError):
-            # Atomic replace / bind-mount races: fall back to per-server files
-            by_name = {}
-
-        for row in self.servers.values():
-            name = row.get("name")
-            entry = by_name.get(name) if name else None
-            if entry is None and name:
-                per_file = self.metrics_dir / f"{name}.json"
-                if per_file.is_file():
-                    try:
-                        entry = json.loads(per_file.read_text(encoding="utf-8"))
-                    except (OSError, json.JSONDecodeError):
-                        entry = None
-            if not entry or not entry.get("ok"):
+        """Scrape each server /stats over the control-plane IP"""
+        now = time.time()
+        ok = 0
+        for data_ip, row in self.servers.items():
+            ctrl_ip = row.get("control_ip")
+            if not ctrl_ip:
                 row["metrics_ok"] = False
                 continue
-            if entry.get("mem_used") is not None:
-                row["mem_used"] = float(entry["mem_used"])
-            if entry.get("cpu_util") is not None:
-                row["cpu_util"] = float(entry["cpu_util"])
-            if entry.get("cpu_quota_cores") is not None:
-                row["cpu_quota_cores"] = float(entry["cpu_quota_cores"])
-            if entry.get("mem_cap") is not None:
-                row["mem_cap"] = float(entry["mem_cap"])
-            if entry.get("delay") is not None:
-                row["delay"] = float(entry["delay"])
-            if entry.get("resp_time") is not None:
-                row["resp_time"] = float(entry["resp_time"])
-            row["metrics_ts"] = entry.get("ts")
+            url = f"http://{ctrl_ip}:{self.server_port}/stats"
+            try:
+                raw = self._http_get_json(url)
+            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError) as exc:
+                row["metrics_ok"] = False
+                self.logger.debug("metrics scrape failed %s: %s", url, exc)
+                continue
+
+            prev = self._metrics_prev.get(data_ip)
+            derived = _derive_usage(raw, row, prev, now)
+            if derived.get("mem_used") is not None:
+                row["mem_used"] = float(derived["mem_used"])
+            if derived.get("cpu_util") is not None:
+                row["cpu_util"] = float(derived["cpu_util"])
+            if derived.get("cpu_quota_cores") is not None:
+                row["cpu_quota_cores"] = float(derived["cpu_quota_cores"])
+            if derived.get("mem_cap") is not None:
+                row["mem_cap"] = float(derived["mem_cap"])
+            if raw.get("delay_ms") is not None:
+                row["delay"] = float(raw["delay_ms"])
+            if raw.get("resp_time_ms") is not None:
+                row["resp_time"] = float(raw["resp_time_ms"])
+            row["metrics_ts"] = now
             row["metrics_ok"] = True
+            ok += 1
+
+            if derived.get("cpu_usage_usec") is not None:
+                self._metrics_prev[data_ip] = {
+                    "ts": now,
+                    "cpu_usage_usec": derived["cpu_usage_usec"],
+                }
+
+        if ok == 0 and self.servers:
+            self.logger.warning(
+                "Control-plane metrics: 0/%d servers reachable on /stats",
+                len(self.servers),
+            )
 
     def _sct_for_era(self, require_mac: bool = False) -> dict:
         view = {}
@@ -433,9 +468,6 @@ class LoadBalancer(app_manager.RyuApp):
         debug: dict = {}
         reused = False
 
-        # Late topology start: pick up runtime/server_macs.json before ERA
-        self._refresh_seeded_macs()
-
         if (
             sticky_ip
             and sticky_ip in self.servers
@@ -451,8 +483,7 @@ class LoadBalancer(app_manager.RyuApp):
             sct = self._sct_for_era(require_mac=True)
             if not sct:
                 self.logger.warning(
-                    "VIP drop: no server MACs yet (wait for runtime/server_macs.json "
-                    "or L2 warmup); profile=%s",
+                    "VIP drop: no server MACs configured; profile=%s",
                     profile_name,
                 )
                 return

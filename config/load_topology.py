@@ -1,8 +1,7 @@
-"""Load static topology intent from config/topology.yaml (or .json)."""
+"""Load static topology intent from config/topology.yaml."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -15,34 +14,20 @@ def load_topology_config(path: str | Path | None = None) -> dict[str, Any]:
     if not cfg_path.is_file():
         raise FileNotFoundError(f"Topology config not found: {cfg_path}")
 
-    text = cfg_path.read_text(encoding="utf-8")
-    if cfg_path.suffix.lower() in {".yaml", ".yml"}:
-        try:
-            import yaml
-        except ImportError as exc:
-            raise ImportError(
-                "PyYAML is required to read topology.yaml. "
-                "Install with: pip install pyyaml"
-            ) from exc
-        data = yaml.safe_load(text)
-    elif cfg_path.suffix.lower() == ".json":
-        data = json.loads(text) # TODO: maybe remove this now, originally wanted JSON but then moved to YAML
-    else:
+    if cfg_path.suffix.lower() not in {".yaml", ".yml"}:
         raise ValueError(f"Unsupported topology config format: {cfg_path.suffix}")
 
+    try:
+        import yaml
+    except ImportError as exc:
+        raise ImportError(
+            "PyYAML is required to read topology.yaml. "
+            "Install with: pip install pyyaml"
+        ) from exc
+
+    text = cfg_path.read_text(encoding="utf-8")
+    data = yaml.safe_load(text)
     return data
-
-
-def metrics_dir_from_config(
-    config: dict[str, Any],
-    root: Path | None = None,
-) -> Path:
-    base = root if root is not None else ROOT
-    rel = config.get("metrics_dir", "runtime/metrics")
-    path = Path(rel)
-    if not path.is_absolute():
-        path = base / path
-    return path
 
 
 def mem_limit_to_mb(mem_limit: str | int | float) -> int:
@@ -66,6 +51,37 @@ def cpu_quota_cores(cpu_period: int, cpu_quota: int) -> float:
     if cpu_period <= 0:
         raise ValueError(f"cpu_period must be positive, got {cpu_period}")
     return max(cpu_quota / cpu_period, 1e-9)
+
+
+def server_mac(config: dict[str, Any], server_index: int) -> str:
+    """
+    Format: {server_mac_prefix}:{host:02x} with host = server_ip_start + index.
+    Default prefix 02:a0:01:00:00 -> 02:a0:01:00:00:01 for h_server1
+    """
+    addr = config.get("addressing") or {}
+    prefix = str(addr.get("server_mac_prefix", "02:a0:01:00:00")).rstrip(":")
+    start = int(addr.get("server_ip_start", 1))
+    host = start + server_index
+    return f"{prefix}:{host:02x}".lower()
+
+
+def server_data_ip(config: dict[str, Any], server_index: int) -> str:
+    addr = config.get("addressing") or {}
+    prefix = addr.get("server_subnet_prefix", "10.0.1.")
+    start = int(addr.get("server_ip_start", 1))
+    return f"{prefix}{start + server_index}"
+
+
+def server_control_ip(config: dict[str, Any], server_index: int) -> str:
+    addr = config.get("addressing") or {}
+    prefix = addr.get("control_subnet_prefix", "10.0.10.")
+    start = int(addr.get("control_ip_start", 1))
+    return f"{prefix}{start + server_index}"
+
+
+def control_host_ip(config: dict[str, Any]) -> str:
+    addr = config.get("addressing") or {}
+    return str(addr.get("control_host_ip", "10.0.10.254"))
 
 
 def server_settings(config: dict[str, Any], server_index: int) -> dict[str, Any]:

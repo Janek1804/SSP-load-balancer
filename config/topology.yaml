@@ -1,7 +1,6 @@
 vip: "10.0.0.100"
 vip_mac: "02:a0:00:00:00:64"
 server_port: 8080
-metrics_dir: "runtime/metrics"
 
 controller:
   address: "127.0.0.1"
@@ -13,6 +12,13 @@ addressing:
 
   server_subnet_prefix: "10.0.1."
   server_ip_start: 1
+  # Data-plane MAC template: 02:a0:01:00:00:{server_host:02x}
+  server_mac_prefix: "02:a0:01:00:00"
+
+  control_subnet_prefix: "10.0.10."
+  control_ip_start: 1
+  control_host_ip: "10.0.10.254"
+
   prefix_len: 24
 
 network:
@@ -22,25 +28,25 @@ network:
   client_image: "sdn-client:1.0"
   server_image: "sdn-server:1.0"
 
-# Docker CPU / memory limits defaultts
+# Docker CPU / memory limits defaults
 defaults:
   cpu_period: 100000
   cpu_quota: 100000
   mem_limit: "512m"
 
 # Optional per-server overrides (index 0 = h_server1 and so on)
-servers: []
+#servers: []
 # Example:
-#servers:
-#  - {cpu_period: 100000, cpu_quota: 200000, mem_limit: "1g"} 
-#  - {cpu_period: 100000, cpu_quota: 25000, mem_limit: "128m"}
-#  - {cpu_period: 100000, cpu_quota: 25000, mem_limit: "128m"}
-#  - {cpu_period: 100000, cpu_quota: 25000, mem_limit: "128m"}
+servers:
+  - {cpu_period: 100000, cpu_quota: 200000, mem_limit: "1g"} 
+  - {cpu_period: 100000, cpu_quota: 25000, mem_limit: "128m"}
+  - {cpu_period: 100000, cpu_quota: 25000, mem_limit: "128m"}
+  - {cpu_period: 100000, cpu_quota: 25000, mem_limit: "128m"}
 
 # Request profiles lambda_j - same units as /work?cpu_ms=&mem_mb=
 # VIP destination port selects the profile on Packet_In; DNAT always to server_port
 profiles:
-  # heavy request (low demadn)
+  # heavy request (low demand)
   ld:
     cpu_ms: 80
     mem_mb: 32

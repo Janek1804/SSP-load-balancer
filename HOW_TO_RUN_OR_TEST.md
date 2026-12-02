@@ -5,6 +5,7 @@ multipass shell ssp-lb # not for Linux
 cd ~/SSP-load-balancer && source ./activate-ssp.sh
 sudo docker build -t sdn-server:1.0 -f Images/server/Dockerfile.server Images/server
 sudo docker build -t sdn-client:1.0 -f Images/client/Dockerfile.client Images/client
+sudo docker build -t ssp-ryu:1.0 -f controller/Dockerfile controller
 ```
 
 ### Start the Ryu controller (shell 1)
@@ -12,6 +13,14 @@ sudo docker build -t sdn-client:1.0 -f Images/client/Dockerfile.client Images/cl
 ```sh
 cd ~/SSP-load-balancer && source ./activate-ssp.sh # not for Linux
 ryu-manager --ofp-tcp-listen-port 6653 controller/app.py
+# OR
+# Note: check the volume path and edit if needed
+sudo docker run --rm -it --network host \
+  -v /home/ubuntu/SSP-load-balancer:/work \
+  -w /work/controller \
+  -e PYTHONPATH=/work \
+  ssp-ryu:1.0 \
+  ryu-manager --ofp-tcp-listen-port 6653 app.py
 ```
 
 ### Start the topologu (shell 2)

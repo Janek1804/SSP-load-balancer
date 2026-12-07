@@ -227,3 +227,5 @@ containernet
 openflow
 
 runtime/
+
+/prezentacja/results/*

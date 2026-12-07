@@ -1,0 +1,18 @@
+FROM python:3.9-slim
+
+WORKDIR /app
+
+RUN pip install --no-cache-dir \
+    "pip==24.3.1" \
+    "setuptools==57.5.0" \
+    wheel
+
+RUN pip install --no-cache-dir --no-build-isolation \
+    "ryu==4.34" \
+    "eventlet==0.30.2"
+
+EXPOSE 6653/tcp
+
+ENTRYPOINT ["ryu-manager"]
+
+CMD ["--verbose", "--ofp-tcp-listen-port", "6653", "ryu.app.simple_switch_13"]

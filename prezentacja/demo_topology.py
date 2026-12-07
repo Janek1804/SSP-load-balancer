@@ -28,11 +28,19 @@ def main():
 
     info("*** Adding switch\n")
 
-    s1 = net.addSwitch(
-        "s1",
-        protocols="OpenFlow13",
-        failMode="secure"
-    )
+    switches = {}
+
+    for i in range(1, 6):
+        switches[i] = net.addSwitch(
+            f"s{i}",
+            protocols="OpenFlow13",
+            failMode="secure"
+        )
+
+    net.addLink(switches[1], switches[2], cls=TCLink, bw=5, delay="1ms")
+    net.addLink(switches[1], switches[3], cls=TCLink, bw=5, delay="1ms")
+    net.addLink(switches[2], switches[4], cls=TCLink, bw=5, delay="1ms")
+    net.addLink(switches[3], switches[5], cls=TCLink, bw=5, delay="1ms")
 
     info("*** Adding clients\n")
 
@@ -49,17 +57,13 @@ def main():
 
         clients.append(client)
 
-        net.addLink(
-            client, s1,
-            bw=100,
-            delay="1ms"
-        )
+        net.addLink(client, switches[1], cls=TCLink, bw=5, delay="1ms")
 
     info("*** Adding servers\n")
 
     servers = []
 
-    for i in range(1, 4):
+    for i in range(1, 5):
         server = net.addDocker(
             f"server{i}",
             ip=f"10.0.0.{10 + i}/24",
@@ -82,9 +86,13 @@ def main():
 
         servers.append(server)
 
+        access_switch = switches[4] if i <= 2 else switches[5]
+
         net.addLink(
-            server, s1,
-            bw=100,
+            server,
+            access_switch,
+            cls=TCLink,
+            bw=5,
             delay="1ms"
         )
 

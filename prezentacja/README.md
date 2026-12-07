@@ -3,37 +3,65 @@
 ### 0. Topologia
 
 ```text
-                  +--------------------------+
-                  |      Kontroler Ryu       |
-                  |     simple_switch_13     |
-                  +------------+-------------+
-                               :
-                               : OpenFlow 1.3
-                               :
-+------------------+           :           +------------------+
-|     client1      |           :           |     client2      |
-|     10.0.0.1     |           :           |     10.0.0.2     |
-|     load.py      |           :           |     load.py      |
-+--------+---------+           :           +---------+--------+
-         |                     :                     |
-         |        +------------+-------------+       |
-         +--------+         s1 - OVS         +-------+
-                  |      Learning switch     |
-                  +------------+-------------+
-                               |
-          +--------------------+--------------------+
-          |                    |                    |
-+---------+--------+ +---------+--------+ +---------+--------+
-|     server1      | |     server2      | |     server3      |
-|    10.0.0.11     | |    10.0.0.12     | |    10.0.0.13     |
-|   Flask :8080    | |   Flask :8080    | |   Flask :8080    |
-+------------------+ +------------------+ +------------------+
+                    +--------------------------+
+                    |      Kontroler Ryu       |
+                    |     simple_switch_13     |
+                    +------------+-------------+
+                                 :
+                                 : OpenFlow 1.3
+                                 :
+                       ( S1, S2, S3, S4, S5 )
+
+
+        +------------------+           +------------------+
+        |     client1      |           |     client2      |
+        |     10.0.0.1     |           |     10.0.0.2     |
+        |     load.py      |           |     load.py      |
+        +--------+---------+           +---------+--------+
+                 |                               |
+                 +---------------+---------------+
+                                 |
+                    +------------+-------------+
+                    |         S1 - OVS         |   Core
+                    |     Learning switch      |
+                    +------------+-------------+
+                                 |
+                +----------------+----------------+
+                |                                 |
+     +----------+----------+           +----------+----------+
+     |       S2 - OVS      |           |       S3 - OVS      |
+     |   Learning switch   |           |   Learning switch   |
+     +----------+----------+           +----------+----------+
+                |                                 |   Distribution
+                |                                 |
+     +----------+----------+           +----------+----------+
+     |       S4 - OVS      |           |       S5 - OVS      |
+     |   Learning switch   |           |   Learning switch   |
+     +----------+----------+           +----------+----------+
+                |                                 |   Access
+        +-------+-------+                 +-------+-------+
+        |               |                 |               |
++-------+------+ +------+-------+ +-------+------+ +------+-------+
+|   server1    | |   server2    | |   server3    | |   server4    |
+|  10.0.0.11   | |  10.0.0.12   | |  10.0.0.13   | |  10.0.0.14   |
+| Flask :8080  | | Flask :8080  | | Flask :8080  | | Flask :8080  |
++--------------+ +--------------+ +--------------+ +--------------+
+
+           +-------------------------------------------+
+           |          Monitoring: docker stats         |
+           +-------------------------------------------+
 ```
 
-Topologia składa się z:
-- 2 kontenerów klientów generujących obciążenie (`load.py`).
-- 3 kontenerów serwerów z aplikacją Flask na porcie `8080`.
-- 1 przełącznika Open vSwitch (OVS).
+Topologia sieci składa się z trzech warstw:
+
+- **Core** – przełącznik S1, do którego podłączeni są klienci.
+- **Distribution** – przełączniki S2 i S3.
+- **Access** – przełączniki S4 i S5, do których podłączone są serwery.
+
+Elementy topologii:
+- 2 kontenery klientów (`client1`, `client2`) generujących obciążenie (`load.py`).
+- 5 przełączników (`S1–S5`) Open vSwitch (OVS).
+- 4 kontenery serwerów (`server1–server4`) z aplikacją Flask na porcie `8080`.
 - Zewnętrznego kontrolera SDN Ryu (`simple_switch_13`).
 - Komunikacji kontrolera z przełącznikiem poprzez OpenFlow 1.3.
 
@@ -109,6 +137,9 @@ client1 curl http://10.0.0.12:8080/health
 ```bash
 client1 curl http://10.0.0.13:8080/health
 ```
+```bash
+client1 curl http://10.0.0.14:8080/health
+```
 
 Oczekiwana odpowiedź:
 
@@ -136,7 +167,7 @@ sudo docker stats
 # można sprawdzić nazwy kontenerów
 sudo docker ps
 
-sudo docker stats mn.server1 mn.server2 mn.server3
+sudo docker stats mn.server1 mn.server2 mn.server3 mn.server4
 ```
 
 Wykonanie powyższej komendy pozwoli nam zobaczyć aktualizowane na bieżąco informacje o CPU, pamięci RAM, ruchu sieciowym i operacjach dyskowych.

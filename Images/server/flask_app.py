@@ -46,6 +46,105 @@ def _as_int(value):
     except (TypeError, ValueError):
         return None
 
+def _io_stats_v2():
+    raw = _text('/sys/fs/cgroup/io.stat')
+
+    if raw is None:
+        return None
+
+    totals = {
+        'rbytes': 0,
+        'wbytes': 0,
+        'rios': 0,
+        'wios': 0,
+    }
+
+    for line in raw.splitlines():
+        parts = line.split()
+
+        for item in parts[1:]:
+            key, sep, value = item.partition('=')
+
+            if sep and key in totals:
+                number = _as_int(value)
+
+                if number is not None:
+                    totals[key] += number
+
+    return {
+        'io_read_bytes': totals['rbytes'],
+        'io_write_bytes': totals['wbytes'],
+        'io_read_ops': totals['rios'],
+        'io_write_ops': totals['wios'],
+    }
+
+
+def _read_blkio_v1(filename):
+    raw = _text(f'/sys/fs/cgroup/blkio/{filename}')
+
+    if raw is None:
+        return None, None
+
+    read = 0
+    write = 0
+
+    for line in raw.splitlines():
+        parts = line.split()
+
+        if len(parts) != 3:
+            continue
+
+        device, operation, value = parts
+        number = _as_int(value)
+
+        if number is None:
+            continue
+
+        if operation.lower() == 'read':
+            read += number
+
+        elif operation.lower() == 'write':
+            write += number
+
+    return read, write
+
+
+def _io_stats_v1():
+    read_bytes, write_bytes = _read_blkio_v1(
+        'blkio.throttle.io_service_bytes'
+    )
+
+    read_ops, write_ops = _read_blkio_v1(
+        'blkio.throttle.io_serviced'
+    )
+
+    return {
+        'io_read_bytes': read_bytes,
+        'io_write_bytes': write_bytes,
+        'io_read_ops': read_ops,
+        'io_write_ops': write_ops,
+    }
+
+
+def _io_stats(version):
+    result = {
+        'io_read_bytes': None,
+        'io_write_bytes': None,
+        'io_read_ops': None,
+        'io_write_ops': None,
+    }
+
+    if version == 2:
+        result.update(_io_stats_v2() or {})
+
+    elif version == 1:
+        result.update(_io_stats_v1())
+
+    result['io_available'] = any(
+        value is not None for value in result.values()
+    )
+
+    return result
 
 def _cgroup_stats():
     # cgroups v2; fallback do v1.
@@ -125,12 +224,18 @@ def health():
         "server_id": SERVER_ID
     })
 
-
 @app.get("/stats")
 def stats():
+    cgroup = _cgroup_stats()
+
+    cgroup.update(
+        _io_stats(cgroup.get("version"))
+    )
+
     return jsonify({
         "server_id": SERVER_ID,
-        "cgroup": _cgroup_stats(),
+        "timestamp": time.time(),
+        "cgroup": cgroup,
         "delay_ms": round(_processing_ema_ms, 3),
         "resp_time_ms": round(_resp_ema_ms, 3),
         "work_samples": _work_samples,

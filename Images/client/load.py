@@ -122,20 +122,33 @@ async def benchmark(args):
 
 # Built-in profiles: TODO: we might want to remove this later
 PROFILES = {
-    'ld': {'cpu_ms': 80, 'mem_mb': 32},
-    'sd': {'cpu_ms': 20, 'mem_mb': 8},
+    'ld': {'cpu_ms': 80, 'mem_mb': 32, 'io_kb': 0, 'sleep_ms': 0, 'response_kb': 0},
+    'sd': {'cpu_ms': 20, 'mem_mb': 8,  'io_kb': 0, 'sleep_ms': 0, 'response_kb': 0},
 }
 
-
-def _apply_work_params(url: str, cpu_ms: int | None, mem_mb: int | None) -> str:
+def _apply_work_params(url: str,
+                       cpu_ms: int | None = None,
+                       mem_mb: int | None = None,
+                       io_kb: int | None = None,
+                       sleep_ms: int | None = None,
+                       response_kb: int | None = None) -> str:
     from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
     parts = urlsplit(url)
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
-    if cpu_ms is not None:
-        query['cpu_ms'] = str(cpu_ms)
-    if mem_mb is not None:
-        query['mem_mb'] = str(mem_mb)
+
+    work_params = {
+        'cpu_ms': cpu_ms,
+        'mem_mb': mem_mb,
+        'io_kb': io_kb,
+        'sleep_ms': sleep_ms,
+        'response_kb': response_kb
+    }
+
+    for name, value in work_params.items():
+        if value is not None:
+            query[name] = str(value)
+
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
 
@@ -155,6 +168,10 @@ def main():
                         help='ERA workload profile (sets cpu_ms/mem_mb query params)')
     parser.add_argument('--cpu-ms', type=int, default=None, help='override /work cpu_ms')
     parser.add_argument('--mem-mb', type=int, default=None, help='override /work mem_mb')
+    parser.add_argument('--io-kb', type=int, default=None, help='Ilość danych zapisywanych na dysk w KiB')
+    parser.add_argument('--sleep-ms', type=int, default=None,help='Dodatkowe opóźnienie w ms')
+    parser.add_argument('--response-kb', type=int, default=None, help='Dodatkowy rozmiar odpowiedzi w KiB')
+
     args = parser.parse_args()
     if args.concurrency < 1 or args.duration <= 0 or args.rps < 0 or args.timeout <= 0 or not 0 <= args.body_kb <= 16384:
         parser.error('concurrency >= 1, duration > 0, rps >= 0, timeout > 0, body-kb 0..16384')
@@ -163,14 +180,43 @@ def main():
 
     cpu_ms = args.cpu_ms
     mem_mb = args.mem_mb
+    io_kb = args.io_kb
+    sleep_ms = args.sleep_ms
+    response_kb = args.response_kb
+
     if args.profile:
         preset = PROFILES[args.profile]
         if cpu_ms is None:
             cpu_ms = preset['cpu_ms']
         if mem_mb is None:
             mem_mb = preset['mem_mb']
-    if cpu_ms is not None or mem_mb is not None:
-        args.url = _apply_work_params(args.url, cpu_ms, mem_mb)
+        if io_kb is None:
+            io_kb = preset['io_kb']
+        if sleep_ms is None:
+            sleep_ms = preset['sleep_ms']
+        if response_kb is None:
+            response_kb = preset['response_kb']
+
+    limits = {
+    'cpu-ms': (cpu_ms, 30000),
+    'mem-mb': (mem_mb, 512),
+    'io-kb': (io_kb, 131072),
+    'sleep-ms': (sleep_ms, 30000),
+    'response-kb': (response_kb, 1024)
+}
+
+    for name, (value, maximum) in limits.items():
+        if value is not None and not 0 <= value <= maximum:
+            parser.error(f'--{name} musi być w zakresie 0..{maximum}')
+
+    args.url = _apply_work_params(
+        args.url,
+        cpu_ms=cpu_ms,
+        mem_mb=mem_mb,
+        io_kb=io_kb,
+        sleep_ms=sleep_ms,
+        response_kb=response_kb
+    )
 
     raise SystemExit(asyncio.run(benchmark(args)))
 

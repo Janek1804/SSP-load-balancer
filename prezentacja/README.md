@@ -69,20 +69,26 @@ Elementy topologii:
 
 ```bash
 cd Images
-
+```
+```bash
 sudo docker build -t sdn-server:1.0 \
     -f server/Dockerfile.server server
-
+```
+```bash
 sudo docker build -t sdn-client:1.0 \
     -f client/Dockerfile.client client
-
+```
+```bash
 cd ../prezentacja
-
+```
+```bash
 sudo docker build -t sdn-controller:1.0 \
     -f controller/Dockerfile.controller controller
-
+```
+```bash
 cd ..
-
+```
+```bash
 sudo docker images
 ```
 
@@ -98,7 +104,10 @@ sudo docker run -d \
 
 ```
 
-Logi generowane kontroler można podejrzeć komendą: `sudo docker logs -f ryu-controller`.
+Logi generowane kontroler można podejrzeć komendą:
+```bash 
+sudo docker logs -f ryu-controller 
+```
 
 ### 3. Uruchomienie topologii
 
@@ -165,7 +174,8 @@ server1 cat /tmp/server.log
 sudo docker stats
 
 sudo docker ps
-
+```
+```bash
 sudo docker stats mn.server1 mn.server2 mn.server3 mn.server4
 ```
 
@@ -182,7 +192,7 @@ client1 curl -s "http://10.0.0.11:8080/work?cpu_ms=80&mem_mb=32&io_kb=1024&sleep
 
 Oczekiwany wynik:
 
-Serwer zwraca HTTP 200, poprawny identyfikator oraz wartości parametrów przekazanych w URL. Pole processing_ms przedstawia czas wykonania pracy po stronie aplikacji.
+Serwer zwraca poprawny identyfikator oraz wartości parametrów przekazanych w URL. Pole processing_ms przedstawia czas wykonania pracy po stronie aplikacji.
 
 #### Test 2 – porównanie profili LD i SD
 
@@ -224,9 +234,11 @@ W konsoli Containernet:
 
 ```bash
 client1 curl -s http://10.0.0.11:8080/stats | python3 -m json.tool
-
+```
+```bash
 client1 python3 /app/load.py --url http://10.0.0.11:8080/work --cpu-ms 0 --mem-mb 0 --io-kb 8192 --duration 60 --rps 5 --concurrency 4 --output /results/disk.csv --summary /results/disk.json
-
+```
+```bash
 client1 curl -s http://10.0.0.11:8080/stats | python3 -m json.tool
 ```
 
@@ -289,21 +301,6 @@ Poniższe wartości.
 | `delay_ms`             | ---                   |
 | `resp_time_ms`         | ---           |
 | `work_samples`         | Liczba zadań obsłużonych przez danego workera   |
-
-
-### Test 7 - obciążenie sieci
-
-W konsoli Containernet:
-
-```bash
-client1 python3 /app/load.py --url http://10.0.0.11:8080/work --cpu-ms 0 --mem-mb 0 --io-kb 0 --response-kb 256 --duration 30 --rps 4 --concurrency 10 --output /results/network.csv --summary /results/network.json
-```
-
-Przy odpowiedzi zawierającej 256 KiB danych i 4 RPS serwer będzie próbował przesyłać około 8 Mb/s.
-
-Oczekiwany wynik:
-
-Wzrost opóźnień i osiągnięcie mniejszej przepustowości niż docelowe 4 RPS.
 
 ### 7. Zakonczenie prezentacji
 

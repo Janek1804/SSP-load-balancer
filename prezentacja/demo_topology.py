@@ -10,7 +10,6 @@ def main():
     net = Containernet(
         controller=RemoteController,
         switch=OVSSwitch,
-        link=TCLink,
         autoSetMacs=True
     )
 
@@ -37,10 +36,10 @@ def main():
             failMode="secure"
         )
 
-    net.addLink(switches[1], switches[2], cls=TCLink, bw=5, delay="1ms")
-    net.addLink(switches[1], switches[3], cls=TCLink, bw=5, delay="1ms")
-    net.addLink(switches[2], switches[4], cls=TCLink, bw=5, delay="1ms")
-    net.addLink(switches[3], switches[5], cls=TCLink, bw=5, delay="1ms")
+    net.addLink(switches[1], switches[2])
+    net.addLink(switches[1], switches[3])
+    net.addLink(switches[2], switches[4])
+    net.addLink(switches[3], switches[5])
 
     info("*** Adding clients\n")
 
@@ -57,7 +56,7 @@ def main():
 
         clients.append(client)
 
-        net.addLink(client, switches[1], cls=TCLink, bw=5, delay="1ms")
+        net.addLink(client, switches[1])
 
     info("*** Adding servers\n")
 
@@ -90,10 +89,7 @@ def main():
 
         net.addLink(
             server,
-            access_switch,
-            cls=TCLink,
-            bw=5,
-            delay="1ms"
+            access_switch
         )
 
     try:
